@@ -2,6 +2,8 @@
 
 幾個人共用一本帳的手機網頁。點連結、輸入工號就能用，不用密碼。
 
+網址：https://yongyi-lee.github.io/splitwise/
+
 ```mermaid
 flowchart LR
   A[朋友的手機<br>網頁放在 GitHub Pages] -->|記帳、每 8 秒看一次| B[Apps Script 小程式]
