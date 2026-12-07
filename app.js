@@ -7,6 +7,7 @@ const uid = (n = 12) => { let s = ''; while (s.length < n) for (const b of crypt
 const today = () => Store.iso(new Date());
 const COLORS = ['#c2331f', '#1f6fa8', '#2f7a4a', '#6b4a9c', '#b83f72', '#7a4526', '#53606b'];
 const MODES = [['each', '各點各的'], ['equal', '均分'], ['shares', '份數']];
+const LINES = ['無債一身輕', '今天不用躲人', '誰也不欠誰', '可以再訂一輪', '這餐吃得問心無愧', '可以放心加大薯條', '帳比 code 還乾淨', '債務已 merge，<wbr>無conflict'];
 const app = $('#app'), dlg = $('#dlg'), toastEl = $('#toast');
 
 let db = Store.load(), queue = Store.loadQ(), view = 'list', shown = 60, draft = null, undoFn = null, timer = 0, flushing = false, acks = 0, again = 0, offline = '', fresh = '', lastTouch = Date.now();
@@ -143,7 +144,7 @@ const loadingView = () => door(offline ? `<div class="empty"><strong>打不開</
 const payBtn = t => `<button class="pill" data-act="pay" data-id="${esc([t.from, t.to, t.amount].join())}">${t.from === db.data.me ? '我還了' : t.to === db.data.me ? '收到了' : '已還'}</button>`;
 function slip(bal, tr) {
   const me = db.data.me, n = bal[me] || 0, my = tr.filter(t => t.from === me || t.to === me);
-  return `<div class="slip">${n ? `<p>${n < 0 ? '你該付' : '你該收'}</p><span class="n big ${n < 0 ? 'red' : 'green'}">${money(Math.abs(n))}</span>` : `<p>${esc(real(me))}，你現在</p><span class="big" style="font-size:38px;line-height:1.35">沒欠也沒被欠</span>`}
+  return `<div class="slip">${n ? `<p>${n < 0 ? '你該付' : '你該收'}</p><span class="n big ${n < 0 ? 'red' : 'green'}">${money(Math.abs(n))}</span>` : `<p class="clear">${LINES[line]}</p>`}
     ${my.map(t => { const o = t.from === me ? t.to : t.from; return `<div class="due">${av(o)}<p>${t.from === me ? '給' : '向'}${esc(real(o))}${t.from === me ? '' : '收'}<span class="n">${money(t.amount)}</span></p>${payBtn(t)}</div>`; }).join('')}</div>`;
 }
 function bookView() {
@@ -329,6 +330,9 @@ for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { lastTo
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastTouch = Date.now(); sync(); } });
 addEventListener('online', () => sync());
 readLink();
+// 每次打開或重新整理換下一句
+const line = db.line = ((db.line ?? -1) + 1) % LINES.length;
+save();
 render();
 sync(true);
 if (!db.dep) fetch('apps-script/Code.gs').then(r => r.ok ? r.text() : '').then(t => { code = t; }).catch(() => {});
