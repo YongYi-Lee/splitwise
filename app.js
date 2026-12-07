@@ -138,7 +138,7 @@ function setupView() {
   <p class="err" id="serr" role="alert"></p><button class="btn wide">連接試算表</button></form>`);
 }
 const loginView = () => door(`<form id="login" class="f"><div><label for="eid">工號</label><input id="eid" class="amt n" type="text" autocomplete="username" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="30"></div>
-  <p class="err" id="serr" role="alert"></p><button class="btn wide">進入帳本</button><p class="dim">不用密碼，這支手機登入一次就會記得。</p></form>`);
+  <p class="err" id="serr" role="alert"></p><button class="btn wide">進入帳本</button></form>`);
 const loadingView = () => door(offline ? `<div class="empty"><strong>打不開</strong>${esc(offline)}<p style="margin-top:16px"><button class="btn" data-act="retry">再試一次</button></p></div>` : '<div class="empty" role="status">讀取中…</div>');
 
 const payBtn = t => `<button class="pill" data-act="pay" data-id="${esc([t.from, t.to, t.amount].join())}">${t.from === db.data.me ? '我還了' : t.to === db.data.me ? '收到了' : '已還'}</button>`;
