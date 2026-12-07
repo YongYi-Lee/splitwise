@@ -34,9 +34,9 @@
   }
 
   // 正數＝別人該給他，負數＝他該給別人
-  function balances(group) {
-    const b = Object.fromEntries(group.members.map(m => [m.id, 0]));
-    for (const r of group.records) {
+  function balances(book) {
+    const b = Object.fromEntries(book.members.map(m => [m.id, 0]));
+    for (const r of book.records) {
       if (r.type === 'pay') { b[r.from] += r.amount; b[r.to] -= r.amount; continue; }
       b[r.payer] += r.amount;
       for (const [k, v] of Object.entries(sharesOf(r))) b[k] -= v;

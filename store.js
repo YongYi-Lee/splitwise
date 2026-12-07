@@ -1,10 +1,10 @@
-// 資料層：正本在試算表，這支手機只留一份快取，加上「我是誰」。
+// 資料層：正本在試算表，這支手機只留一份快取和登入的工號。
 window.Store = (() => {
-  const KEY = 'split-v1', pad = n => String(n).padStart(2, '0');
+  const KEY = 'split-v2', pad = n => String(n).padStart(2, '0');
   const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   function load() {
-    try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && Array.isArray(d.books)) return d; } catch {}
-    return { dep: '', name: '', mode: 'each', books: [] };
+    try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && 'dep' in d) return d; } catch {}
+    return { dep: '', eid: '', mode: 'each', data: null };
   }
   function save(d) { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch {} }
   // 不設 Content-Type，瀏覽器就會當一般文字送，Apps Script 才收得到

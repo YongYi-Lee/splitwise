@@ -2,14 +2,15 @@
  * 拆帳本小程式：把網頁送來的帳寫進這份試算表。
  * 用法：在試算表的「擴充功能 → Apps Script」貼上整份，部署成「網頁應用程式」，
  *       執行身分選「我」，誰可以存取選「任何人」。
+ * 誰能登入由「成員」分頁決定：填工號和名字就能用，「停用」欄填任何字就不能再登入。
  * 下面這行讓程式只能碰這一份試算表，碰不到你雲端硬碟的其他檔案。
  * @OnlyCurrentDoc
  */
-const VERSION = 1;
-const G_TAB = '群組', R_TAB = '明細';
-const G_HEAD = ['群組', '成員', '狀態', '建立時間', '群組代碼', '資料'];
-const R_HEAD = ['日期', '群組', '項目', '類別', '類型', '金額', '付款人', '分攤', '狀態', '最後修改', '修改者', '帳目代碼', '群組代碼', '資料'];
-const G_ID = 4, G_DATA = 5, R_ID = 11, R_GID = 12, R_DATA = 13;
+const VERSION = 2;
+const M_TAB = '成員', R_TAB = '帳本';
+const M_HEAD = ['工號', '名字', '停用', '代碼（程式用，不要改）'];
+const R_HEAD = ['日期', '項目', '類型', '金額', '付款人', '分攤', '狀態', '最後修改', '修改者', '帳目代碼', '資料'];
+const R_STATUS = 6, R_ID = 9, R_DATA = 10;
 
 function doGet() { return out_({ ok: true, app: 'split', version: VERSION }); }
 function doPost(e) {
@@ -20,59 +21,55 @@ function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).set
 function stop_(code, msg) { const e = new Error(msg); e.code = code; throw e; }
 
 function handle_(q) {
-  if (q.op === 'ping') return { ok: true, app: 'split', version: VERSION };
-  if (!/^[A-Za-z0-9]{20,40}$/.test(q.gid || '')) stop_('bad', '連結不完整');
-  if (q.op === 'get') {
-    const hit = group_(q.gid);
-    return q.rev === hit.g.rev ? { ok: true, same: true } : state_(hit.g);
-  }
+  if (q.op === 'ping') return locked_(() => { const n = members_().length; tab_(R_TAB, R_HEAD); return { ok: true, app: 'split', version: VERSION, members: n }; });
+  let ms = members_();
+  if (ms.some(m => !m.id)) ms = locked_(members_); // 新填的成員在這裡補上代碼
+  const me = login_(ms, q.eid);
+  if (q.op === 'get') return q.tag === tag_(ms) ? { ok: true, same: true } : state_(ms, me);
+  return locked_(() => {
+    if (q.op === 'put') putRecord_(ms, me, q);
+    else if (q.op === 'del') delRecord_(ms, me, q);
+    else stop_('bad', '小程式版本太舊，請更新');
+    const p = PropertiesService.getScriptProperties();
+    p.setProperty('rev', String(rev_() + 1));
+    SpreadsheetApp.flush();
+    return state_(ms, me);
+  });
+}
+let held_ = false;
+function locked_(fn) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) stop_('busy', '同時太多人在存，請再按一次');
-  try {
-    const g = write_(q);
-    SpreadsheetApp.flush();
-    return state_(g);
-  } finally { lock.releaseLock(); }
+  held_ = true;
+  try { return fn(); } finally { held_ = false; lock.releaseLock(); }
 }
 
-function write_(q) {
-  if (q.op === 'create') {
-    const old = find_(tab_(G_TAB, G_HEAD), G_ID, q.gid);
-    if (old) return group_(q.gid).g; // 斷線重送，同一個群組不重複建立
-    const g = { id: q.gid, name: text_(q.name, 30, '群組名稱'), members: [], rev: 1 };
-    if (!Array.isArray(q.members) || !q.members.length || q.members.length > 30) stop_('bad', '成員人數不對');
-    q.members.forEach(m => addMember_(g, m));
-    put_(tab_(G_TAB, G_HEAD), 0, gRow_(g, '使用中', now_()));
-    return g;
-  }
-  const hit = group_(q.gid), g = hit.g;
-  let status = '使用中';
-  if (q.op === 'put') putRecord_(g, q);
-  else if (q.op === 'del') delRecord_(g, q);
-  else if (q.op === 'addMember') { if (!g.members.some(m => m.id === q.member.id)) addMember_(g, q.member); }
-  else if (q.op === 'rmMember') {
-    if (records_(g.id).some(r => uses_(r, q.mid))) stop_('bad', '這個人已經有帳，不能移除');
-    if (g.members.length < 2) stop_('bad', '至少要留一個人');
-    g.members = g.members.filter(m => m.id !== q.mid);
-  } else if (q.op === 'delGroup') status = '已刪除';
-  else stop_('bad', '小程式版本太舊，請更新');
-  g.rev++;
-  put_(tab_(G_TAB, G_HEAD), hit.row, gRow_(g, status, hit.created));
-  return g;
+/* ---------- 成員與登入 ---------- */
+function eid_(s) { return String(s == null ? '' : s).normalize('NFKC').trim().toUpperCase(); }
+function members_() {
+  const sh = tab_(M_TAB, M_HEAD), out = [];
+  rows_(sh).forEach((v, i) => {
+    const name = String(v[1] || '').trim().slice(0, 12), eid = eid_(v[0]);
+    if (!name && !eid) return;
+    let id = String(v[3] || '');
+    if (!id && held_) { id = 'm' + Utilities.getUuid().replace(/-/g, '').slice(0, 11); sh.getRange(i + 2, 4, 1, 1).setValues([[id]]); }
+    out.push({ id: id, eid: eid, name: name || '沒填名字', off: String(v[2] || '').trim() !== '' });
+  });
+  return out;
+}
+function login_(ms, eid) {
+  const e = eid_(eid), m = e && ms.filter(x => x.eid === e && !x.off)[0];
+  if (!m) stop_('login', '找不到這個工號，請管理帳本的人加進成員表');
+  return m;
 }
 
-function addMember_(g, m) {
-  const name = text_(m.name, 12, '名字');
-  if (!/^[A-Za-z0-9]{4,40}$/.test(m.id || '')) stop_('bad', '成員資料不對');
-  if (g.members.some(x => x.name === name)) stop_('bad', '已經有同名的成員');
-  g.members.push({ id: m.id, name: name });
-}
-function putRecord_(g, q) {
-  const r = clean_(g, q.record), sh = tab_(R_TAB, R_HEAD), old = find_(sh, R_ID, r.id);
+/* ---------- 記帳 ---------- */
+function putRecord_(ms, me, q) {
+  const r = clean_(ms, q.record), sh = tab_(R_TAB, R_HEAD), old = find_(sh, r.id);
+  r.by = me.name;
   if (old) {
     const o = JSON.parse(old.vals[R_DATA]);
-    if (String(old.vals[R_GID]) !== g.id) stop_('bad', '帳目不屬於這個群組');
-    if (old.vals[8] !== '已刪除') {
+    if (old.vals[R_STATUS] !== '已刪除') {
       if (o.op === r.op) return; // 斷線重送
       if (o.v !== q.record.v) stop_('conflict', '別人剛改過這筆，請重新打開再改');
     }
@@ -81,45 +78,55 @@ function putRecord_(g, q) {
     if (q.record.v) stop_('conflict', '這筆已經不在了');
     r.v = 1;
   }
-  put_(sh, old ? old.row : 0, rRow_(g, r, '有效', q.text));
+  put_(sh, old ? old.row : 0, rRow_(ms, r, '有效', q.text));
 }
-function delRecord_(g, q) {
-  const sh = tab_(R_TAB, R_HEAD), old = find_(sh, R_ID, q.rid);
-  if (!old || old.vals[8] === '已刪除') return;
-  if (String(old.vals[R_GID]) !== g.id) stop_('bad', '帳目不屬於這個群組');
+function delRecord_(ms, me, q) {
+  const sh = tab_(R_TAB, R_HEAD), old = find_(sh, q.rid);
+  if (!old || old.vals[R_STATUS] === '已刪除') return;
   const o = JSON.parse(old.vals[R_DATA]);
   if (o.v !== q.v) stop_('conflict', '別人剛改過這筆，請重新打開再刪');
-  o.by = String(q.by || '').slice(0, 12); o.at = now_();
-  put_(sh, old.row, rRow_(g, o, '已刪除', old.vals[7]));
+  o.by = me.name; o.at = now_();
+  put_(sh, old.row, rRow_(ms, o, '已刪除', old.vals[5]));
 }
-
 // 只留下認得的欄位，並確認金額和人員合理
-function clean_(g, r) {
-  const has = id => g.members.some(m => m.id === id);
-  const okInt = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
-  if (!/^[A-Za-z0-9]{6,40}$/.test(r.id || '') || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) stop_('bad', '帳目資料不對');
-  const base = { id: r.id, op: String(r.op || '').slice(0, 40), date: r.date, by: String(r.by || '').slice(0, 12), at: now_() };
-  if (typeof r.amount !== 'number' || !okInt(Math.abs(r.amount), 99999999)) stop_('bad', '金額不對');
+function clean_(ms, r) {
+  const has = id => typeof id === 'string' && id !== '' && ms.some(m => m.id === id);
+  const okInt = n => Number.isInteger(n) && n > 0 && n <= 99999999;
+  if (!r || !/^[A-Za-z0-9]{6,40}$/.test(r.id || '') || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) stop_('bad', '帳目資料不對');
+  if (!okInt(r.amount)) stop_('bad', '金額不對');
+  const base = { id: r.id, op: String(r.op || '').slice(0, 40), date: r.date, at: now_(), amount: r.amount };
   if (r.type === 'pay') {
-    if (r.amount < 0 || !has(r.from) || !has(r.to) || r.from === r.to) stop_('bad', '還款資料不對');
-    return Object.assign(base, { type: 'pay', from: r.from, to: r.to, amount: r.amount });
+    if (!has(r.from) || !has(r.to) || r.from === r.to) stop_('bad', '還款資料不對');
+    return Object.assign(base, { type: 'pay', from: r.from, to: r.to });
   }
   const parts = {}, mode = r.split && r.split.mode;
   if (['equal', 'shares', 'each'].indexOf(mode) < 0) stop_('bad', '分法不對');
   Object.keys(r.split.parts || {}).forEach(k => {
     if (!has(k)) stop_('bad', '成員有變動，請重新打開再記');
-    if (!okInt(r.split.parts[k], 99999999)) stop_('bad', '分攤數字不對');
+    if (!okInt(r.split.parts[k])) stop_('bad', '分攤數字不對');
     parts[k] = r.split.parts[k];
   });
   if (!Object.keys(parts).length) stop_('bad', '至少選一個人分攤');
   if (!has(r.payer)) stop_('bad', '成員有變動，請重新打開再記');
-  return Object.assign(base, { type: 'exp', title: text_(r.title, 40, '項目'), cat: String(r.cat || 'misc').slice(0, 10), amount: r.amount, payer: r.payer, split: { mode: mode, parts: parts } });
+  return Object.assign(base, { type: 'exp', title: String(r.title || '').trim().slice(0, 40) || '沒寫項目', payer: r.payer, split: { mode: mode, parts: parts } });
 }
-function uses_(r, id) { return r.type === 'pay' ? r.from === id || r.to === id : r.payer === id || id in r.split.parts; }
-function text_(s, max, what) { s = String(s || '').trim().slice(0, max); if (!s) stop_('bad', '請輸入' + what); return s; }
-function now_() { return Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm'); }
+
+/* ---------- 回給網頁的資料：只有名字，不含任何人的工號 ---------- */
+function rev_() { return Number(PropertiesService.getScriptProperties().getProperty('rev')) || 0; }
+function tag_(ms) { return rev_() + '|' + ms.map(m => m.id + m.name + (m.off ? '-' : '')).join(); }
+function state_(ms, me) {
+  const records = rows_(tab_(R_TAB, R_HEAD)).filter(v => v[R_DATA] && v[R_STATUS] !== '已刪除').map(v => JSON.parse(v[R_DATA]));
+  const list = ms.map(m => ({ id: m.id, name: m.name, off: m.off }));
+  // 成員列被刪掉但還有帳的人，補一個佔位，帳才算得平
+  const seen = {}; list.forEach(m => { seen[m.id] = 1; });
+  records.forEach(r => (r.type === 'pay' ? [r.from, r.to] : [r.payer].concat(Object.keys(r.split.parts))).forEach(id => {
+    if (!seen[id]) { seen[id] = 1; list.push({ id: id, name: '已移除', off: true }); }
+  }));
+  return { ok: true, rev: rev_(), tag: tag_(ms), me: me.id, members: list, records: records };
+}
 
 /* ---------- 試算表讀寫 ---------- */
+function now_() { return Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm'); }
 function tab_(name, head) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(name);
@@ -127,14 +134,14 @@ function tab_(name, head) {
     sh = ss.insertSheet(name);
     sh.getRange(1, 1, 1, head.length).setValues([head]);
     sh.setFrozenRows(1);
-    const n = name === R_TAB ? 3 : 2; // 代碼和資料欄給程式用，藏起來
-    sh.hideColumns(head.length - n + 1, n);
+    if (name === M_TAB) sh.getRange(2, 1, sh.getMaxRows() - 1, 2).setNumberFormat('@'); // 工號開頭的 0 才不會不見
+    else sh.hideColumns(R_ID + 1, 2);
   }
   return sh;
 }
 function rows_(sh) { return sh.getDataRange().getValues().slice(1).map(v => v.map(x => typeof x === 'string' ? x.replace(/^'/, '') : x)); }
-function find_(sh, col, id) {
-  const all = rows_(sh), i = all.findIndex(v => String(v[col]) === String(id));
+function find_(sh, id) {
+  const all = rows_(sh), i = all.findIndex(v => String(v[R_ID]) === String(id));
   return i < 0 ? null : { row: i + 2, vals: all[i] };
 }
 function put_(sh, row, vals) {
@@ -146,19 +153,8 @@ function put_(sh, row, vals) {
 }
 // 開頭加 ' 讓試算表當純文字，避免有人打「=」變成公式
 function t_(s) { return "'" + String(s == null ? '' : s); }
-function group_(gid) {
-  const hit = find_(tab_(G_TAB, G_HEAD), G_ID, gid);
-  if (!hit || hit.vals[2] === '已刪除') stop_('gone', '這個群組不存在或已刪除');
-  return { row: hit.row, g: JSON.parse(hit.vals[G_DATA]), created: hit.vals[3] };
-}
-function records_(gid) {
-  return rows_(tab_(R_TAB, R_HEAD)).filter(v => String(v[R_GID]) === gid && v[8] !== '已刪除').map(v => JSON.parse(v[R_DATA]));
-}
-function state_(g) { return { ok: true, group: g, records: records_(g.id) }; }
-function gRow_(g, status, created) { return [t_(g.name), t_(g.members.map(m => m.name).join('、')), status, t_(created), t_(g.id), JSON.stringify(g)]; }
-const CAT_NAME = { eat: '吃喝', move: '交通', stay: '住宿', play: '娛樂', shop: '購物', home: '生活', misc: '其他' };
-function rRow_(g, r, status, text) {
-  const n = id => (g.members.filter(m => m.id === id)[0] || { name: '已移除' }).name, pay = r.type === 'pay';
-  return [t_(r.date), t_(g.name), t_(pay ? '還款' : r.title), pay ? '' : CAT_NAME[r.cat] || '其他', pay ? '還款' : r.amount < 0 ? '退款' : '支出', r.amount,
-    t_(n(pay ? r.from : r.payer)), t_(pay ? '給 ' + n(r.to) : String(text || '').slice(0, 500)), status, t_(r.at), t_(r.by), t_(r.id), t_(g.id), JSON.stringify(r)];
+function rRow_(ms, r, status, text) {
+  const n = id => (ms.filter(m => m.id === id)[0] || { name: '已移除' }).name, pay = r.type === 'pay';
+  return [t_(r.date), t_(pay ? '還款' : r.title), pay ? '還款' : '支出', r.amount, t_(n(pay ? r.from : r.payer)),
+    t_(pay ? '給 ' + n(r.to) : String(text || '').slice(0, 500)), status, t_(r.at), t_(r.by), t_(r.id), JSON.stringify(r)];
 }
