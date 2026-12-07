@@ -330,8 +330,15 @@ for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { lastTo
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastTouch = Date.now(); sync(); } });
 addEventListener('online', () => sync());
 readLink();
-// 每次打開或重新整理換下一句
-const line = db.line = ((db.line ?? -1) + 1) % LINES.length;
+// 每次打開或重新整理換一句：像洗牌，抽完一輪才重洗，換輪時也不會連續兩次同一句
+let bag = (Array.isArray(db.bag) ? db.bag : []).filter(i => LINES[i]);
+if (!bag.length) {
+  bag = LINES.map((_, i) => i);
+  for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
+  if (bag[bag.length - 1] === db.line) bag.reverse();
+}
+const line = db.line = bag.pop();
+db.bag = bag;
 save();
 render();
 sync(true);
